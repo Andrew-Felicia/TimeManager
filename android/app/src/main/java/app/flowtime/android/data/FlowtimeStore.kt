@@ -120,6 +120,11 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         val newTarget = clean.estimateMinutes * 60
         val oldRemaining = remainingFor(old)
         val adjusted = (newTarget - (oldTarget - oldRemaining).coerceAtLeast(0)).coerceAtLeast(0)
+        if (clean.done) {
+            remainingByTask.remove(clean.id)
+            persist()
+            return
+        }
         remainingByTask[clean.id] = if (adjusted == 0) newTarget else adjusted
         if (selectedTaskId == clean.id) {
             timerTargetSeconds = newTarget
@@ -135,9 +140,17 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     fun toggleTask(task: FlowTask) {
         val index = tasks.indexOfFirst { it.id == task.id }
         if (index < 0) return
-        val next = tasks[index].copy(done = !tasks[index].done)
+        val markingComplete = !tasks[index].done
+        val next = tasks[index].copy(
+            done = markingComplete,
+            completedAtMillis = if (markingComplete) System.currentTimeMillis() else null
+        )
         tasks[index] = next
-        if (next.done) removeTimer(next.id)
+        if (next.done) {
+            removeTimer(next.id)
+        } else {
+            remainingByTask[next.id] = next.estimateMinutes * 60
+        }
         persist()
     }
 
@@ -239,26 +252,40 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
 
     private fun finishTimer() {
         if (!timerRunning) return
-        val selected = activeTasks.firstOrNull { it.id == selectedTaskId }
+        val completedAt = System.currentTimeMillis()
+        val selectedIndex = tasks.indexOfFirst { it.id == selectedTaskId && !it.done }
+        val selected = tasks.getOrNull(selectedIndex)
         focusSessions += FocusSession(
+            completedAtMillis = completedAt,
             durationSeconds = timerTargetSeconds.coerceAtLeast(1),
             category = selected?.category
         )
+        if (selectedIndex >= 0) {
+            tasks[selectedIndex] = selected!!.copy(done = true, completedAtMillis = completedAt)
+        }
         timerRunning = false
         timerRinging = true
         timerEndAtMillis = null
         timerRemainingSeconds = 0
-        selectedTaskId?.let { remainingByTask[it] = 0 }
+        selectedTaskId?.let(remainingByTask::remove)
         stopTicker()
         persist()
     }
 
     fun stopAlarm() {
+        // A cold launch from the finished notification can arrive before onResume. Reconcile
+        // first so an elapsed timer is completed before the alarm state is cleared.
+        reconcileTimer()
         timerRinging = false
-        selectedTaskId?.let { id ->
-            tasks.firstOrNull { it.id == id }?.let { remainingByTask[id] = it.estimateMinutes * 60 }
+        val selected = selectedTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
+        if (selected != null && !selected.done) {
+            remainingByTask[selected.id] = selected.estimateMinutes * 60
+            timerRemainingSeconds = selected.estimateMinutes * 60
+        } else {
+            selectedTaskId = null
+            timerTargetSeconds = 0
+            timerRemainingSeconds = 0
         }
-        timerRemainingSeconds = selectedTaskId?.let { id -> remainingByTask[id] } ?: 0
         stopTimerService()
         persist()
     }
@@ -382,6 +409,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
                         put("title", task.title)
                         put("estimate", task.estimateMinutes)
                         put("done", task.done)
+                        put("completedAt", task.completedAtMillis?.let(::instant) ?: JSONObject.NULL)
                         put("category", task.category ?: JSONObject.NULL)
                         put("priority", task.priority.label)
                         put("scheduledAt", dayInstant(task.scheduledDay))
@@ -445,14 +473,21 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         root.optJSONArray("tasks")?.let { array ->
             repeat(array.length()) { index ->
                 val item = array.getJSONObject(index)
+                val scheduledDay = parseDay(item.optString("scheduledAt"))
+                val done = item.optBoolean("done", false)
+                val completedAt = parseInstant(item.nullableString("completedAt"))
+                    ?: if (done) {
+                        LocalDate.ofEpochDay(scheduledDay).atStartOfDay(zone).toInstant().toEpochMilli()
+                    } else null
                 tasks += FlowTask(
                     id = item.optString("id", UUID.randomUUID().toString()),
                     title = item.optString("title", "Task"),
                     estimateMinutes = item.optInt("estimate", 25).coerceIn(1, 1439),
-                    done = item.optBoolean("done", false),
+                    done = done,
+                    completedAtMillis = completedAt,
                     category = item.nullableString("category"),
                     priority = TaskPriority.from(item.optString("priority")),
-                    scheduledDay = parseDay(item.optString("scheduledAt"))
+                    scheduledDay = scheduledDay
                 )
             }
         }

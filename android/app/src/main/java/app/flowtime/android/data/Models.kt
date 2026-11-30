@@ -36,6 +36,7 @@ data class FlowTask(
     val title: String,
     val estimateMinutes: Int = 25,
     val done: Boolean = false,
+    val completedAtMillis: Long? = null,
     val category: String? = null,
     val priority: TaskPriority = TaskPriority.MEDIUM,
     val scheduledDay: Long = LocalDate.now().toEpochDay()

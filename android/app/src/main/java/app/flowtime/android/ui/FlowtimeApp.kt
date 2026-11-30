@@ -399,6 +399,25 @@ private fun TasksScreen(store: FlowtimeStore) {
     var editing by remember { mutableStateOf<FlowTask?>(null) }
     var creating by remember { mutableStateOf(false) }
     var manageCategories by remember { mutableStateOf(false) }
+    val completedTasks = store.tasks.filter { it.done }
+    val completionDays = completedTasks
+        .map(::taskCompletionDay)
+        .distinct()
+        .sortedDescending()
+    var completedDay by remember {
+        mutableLongStateOf(completionDays.firstOrNull() ?: LocalDate.now().toEpochDay())
+    }
+
+    LaunchedEffect(completionDays) {
+        if (completedDay !in completionDays) {
+            completedDay = completionDays.firstOrNull() ?: LocalDate.now().toEpochDay()
+        }
+    }
+
+    val completedPageIndex = completionDays.indexOf(completedDay).coerceAtLeast(0)
+    val completedOnPage = completedTasks
+        .filter { taskCompletionDay(it) == completedDay }
+        .sortedByDescending { it.completedAtMillis ?: 0L }
 
     Scaffold(
         topBar = {
@@ -426,10 +445,22 @@ private fun TasksScreen(store: FlowtimeStore) {
                     TaskCard(task, onToggle = { store.toggleTask(task) }, onEdit = { editing = task }, onDelete = { store.deleteTask(task) })
                 }
             }
-            val completed = store.tasks.filter { it.done }
-            if (completed.isNotEmpty()) {
-                item { SectionLabel("COMPLETED", completed.size.toString()) }
-                items(completed, key = { it.id }) { task ->
+            if (completedTasks.isNotEmpty()) {
+                item { SectionLabel("COMPLETED", completedTasks.size.toString()) }
+                item {
+                    CompletedTaskPageHeader(
+                        day = completedDay,
+                        pageIndex = completedPageIndex,
+                        pageCount = completionDays.size,
+                        onPreviousDay = {
+                            completionDays.getOrNull(completedPageIndex + 1)?.let { completedDay = it }
+                        },
+                        onNextDay = {
+                            completionDays.getOrNull(completedPageIndex - 1)?.let { completedDay = it }
+                        }
+                    )
+                }
+                items(completedOnPage, key = { it.id }) { task ->
                     TaskCard(task, onToggle = { store.toggleTask(task) }, onEdit = { editing = task }, onDelete = { store.deleteTask(task) })
                 }
             }
@@ -453,6 +484,41 @@ private fun TasksScreen(store: FlowtimeStore) {
     }
     if (manageCategories) {
         ManageCategoriesDialog(store, onDismiss = { manageCategories = false })
+    }
+}
+
+@Composable
+private fun CompletedTaskPageHeader(
+    day: Long,
+    pageIndex: Int,
+    pageCount: Int,
+    onPreviousDay: () -> Unit,
+    onNextDay: () -> Unit
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onPreviousDay, enabled = pageIndex < pageCount - 1) {
+                Icon(Icons.Default.ChevronLeft, "Older completed tasks")
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    LocalDate.ofEpochDay(day).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)),
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    "Day ${pageIndex + 1} of $pageCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onNextDay, enabled = pageIndex > 0) {
+                Icon(Icons.Default.ChevronRight, "Newer completed tasks")
+            }
+        }
     }
 }
 
@@ -1187,6 +1253,10 @@ private fun priorityColor(priority: TaskPriority): Color = when (priority) {
     TaskPriority.MEDIUM -> Color(0xFFFFCC00)
     TaskPriority.HIGH -> Color(0xFFFF453A)
 }
+
+private fun taskCompletionDay(task: FlowTask): Long = task.completedAtMillis
+    ?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay() }
+    ?: task.scheduledDay
 
 private val categoryPalette = listOf(
     Color(0xFF4F8CFF), Color(0xFFFF6B6B), Color(0xFF34C759), Color(0xFFFF9F0A),
