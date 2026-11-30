@@ -542,7 +542,12 @@ private fun TaskCard(task: FlowTask, onToggle: () -> Unit, onEdit: () -> Unit, o
                     Text(task.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(durationCompact(task.estimateMinutes * 60), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (task.done && task.focusedSeconds > 0) "${durationCompact(task.focusedSeconds)} actual"
+                        else durationCompact(task.estimateMinutes * 60),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(LocalDate.ofEpochDay(task.scheduledDay).format(DateTimeFormatter.ofPattern("MMM d")), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(task.category ?: "Other", style = MaterialTheme.typography.bodySmall, color = categoryColor(task.category ?: "Other"))
                 }
@@ -787,8 +792,8 @@ private fun FocusScreen(store: FlowtimeStore) {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                         Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Timer Finished", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Text("Tap the alarm notification to stop the sound and vibration.", textAlign = TextAlign.Center)
+                            Text("Estimate Reached", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Overtime is being recorded. Tap the alarm notification to silence it, then finish when you are done.", textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -810,12 +815,14 @@ private fun FocusScreen(store: FlowtimeStore) {
 @Composable
 private fun FocusTimerCard(task: FlowTask, store: FlowtimeStore) {
     val remaining = store.remainingFor(task)
+    val overtime = store.overtimeFor(task)
+    val estimateReached = store.timerEstimateReached && store.selectedTaskId == task.id
     val target = task.estimateMinutes * 60
-    val progress = if (target > 0) remaining.toFloat() / target else 0f
+    val progress = if (estimateReached) 1f else if (target > 0) remaining.toFloat() / target else 0f
     val running = store.isRunning(task)
     val started = remaining < target
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
-    val progressColor = MaterialTheme.colorScheme.primary
+    val progressColor = if (estimateReached) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
 
     Card(shape = RoundedCornerShape(24.dp)) {
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -843,18 +850,37 @@ private fun FocusTimerCard(task: FlowTask, store: FlowtimeStore) {
                     )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(durationClock(remaining), fontSize = if (remaining >= 3600) 30.sp else 39.sp, fontWeight = FontWeight.Light)
-                    Text(if (running) "FOCUSING" else if (started) "PAUSED" else durationCompact(target), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (estimateReached) "+${durationClock(overtime)}" else durationClock(remaining),
+                        fontSize = if (remaining >= 3600) 30.sp else 39.sp,
+                        fontWeight = FontWeight.Light,
+                        color = if (estimateReached) MaterialTheme.colorScheme.error else Color.Unspecified
+                    )
+                    Text(
+                        if (estimateReached) "OVER TIME" else if (running) "FOCUSING" else if (started) "PAUSED" else durationCompact(target),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (estimateReached) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { store.resetTimer(task) }, enabled = started && !store.timerRinging, shape = CircleShape, contentPadding = PaddingValues(14.dp)) {
+                OutlinedButton(onClick = { store.resetTimer(task) }, enabled = started && !store.timerRinging && !estimateReached, shape = CircleShape, contentPadding = PaddingValues(14.dp)) {
                     Icon(Icons.Default.Refresh, "Reset")
                 }
-                Button(onClick = { store.toggleTimer(task) }, enabled = !store.timerRinging, shape = CircleShape, contentPadding = PaddingValues(19.dp)) {
+                Button(onClick = { store.toggleTimer(task) }, enabled = !store.timerRinging && !store.hasOvertimeTask, shape = CircleShape, contentPadding = PaddingValues(19.dp)) {
                     Icon(if (running) Icons.Default.Pause else Icons.Default.PlayArrow, if (running) "Pause" else "Start", modifier = Modifier.size(32.dp))
                 }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { store.finishTask(task) },
+                enabled = started || estimateReached,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Check, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (estimateReached) "Stop Overtime & Finish" else "Finish Task")
             }
         }
     }

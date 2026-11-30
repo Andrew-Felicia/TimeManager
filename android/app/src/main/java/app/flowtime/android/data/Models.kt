@@ -37,6 +37,7 @@ data class FlowTask(
     val estimateMinutes: Int = 25,
     val done: Boolean = false,
     val completedAtMillis: Long? = null,
+    val focusedSeconds: Int = 0,
     val category: String? = null,
     val priority: TaskPriority = TaskPriority.MEDIUM,
     val scheduledDay: Long = LocalDate.now().toEpochDay()
@@ -63,8 +64,10 @@ data class TimerSnapshot(
     val selectedTaskId: String? = null,
     val isRunning: Boolean = false,
     val isRinging: Boolean = false,
+    val estimateReached: Boolean = false,
     val targetSeconds: Int = 0,
     val remainingSeconds: Int = 0,
+    val overtimeSeconds: Int = 0,
     val endAtMillis: Long? = null,
     val remainingByTask: Map<String, Int> = emptyMap()
 )

@@ -51,6 +51,10 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         private set
     var timerRemainingSeconds by mutableIntStateOf(0)
         private set
+    var timerOvertimeSeconds by mutableIntStateOf(0)
+        private set
+    var timerEstimateReached by mutableStateOf(false)
+        private set
     private var timerTargetSeconds = 0
     private var timerEndAtMillis: Long? = null
     private var activeFocusStartedAtMillis: Long? = null
@@ -63,6 +67,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     }
 
     val activeTasks: List<FlowTask> get() = tasks.filterNot { it.done }
+    val hasOvertimeTask: Boolean get() = timerEstimateReached && selectedTaskId != null
     val totalFocusSeconds: Int
         get() = focusSessions.sumOf { it.durationSeconds.coerceAtLeast(0) } + activeFocusElapsedSeconds()
 
@@ -74,7 +79,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     fun setTimerAlert(alert: TimerEndAlert) {
         timerEndAlert = alert
         persist()
-        if (timerRunning) startTimerService()
+        if (timerRunning && !timerEstimateReached) startTimerService()
     }
 
     fun addCategory(rawName: String) {
@@ -133,7 +138,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         if (selectedTaskId == clean.id) {
             timerTargetSeconds = newTarget
             timerRemainingSeconds = remainingByTask[clean.id] ?: newTarget
-            if (timerRunning) {
+            if (timerRunning && !timerEstimateReached) {
                 timerEndAtMillis = System.currentTimeMillis() + timerRemainingSeconds * 1000L
                 startTimerService()
             }
@@ -144,17 +149,38 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     fun toggleTask(task: FlowTask) {
         val index = tasks.indexOfFirst { it.id == task.id }
         if (index < 0) return
-        val markingComplete = !tasks[index].done
-        val next = tasks[index].copy(
-            done = markingComplete,
-            completedAtMillis = if (markingComplete) System.currentTimeMillis() else null
-        )
-        tasks[index] = next
-        if (next.done) {
-            removeTimer(next.id)
-        } else {
-            remainingByTask[next.id] = next.estimateMinutes * 60
+        if (!tasks[index].done) {
+            finishTask(tasks[index])
+            return
         }
+        val next = tasks[index].copy(done = false, completedAtMillis = null)
+        tasks[index] = next
+        remainingByTask[next.id] = next.estimateMinutes * 60
+        persist()
+    }
+
+    fun finishTask(task: FlowTask) {
+        val index = tasks.indexOfFirst { it.id == task.id }
+        if (index < 0 || tasks[index].done) return
+        if (selectedTaskId == task.id) {
+            reconcileTimer()
+            if (timerRunning) commitActiveFocusSegment()
+            timerRunning = false
+            timerRinging = false
+            timerEstimateReached = false
+            timerOvertimeSeconds = 0
+            timerEndAtMillis = null
+            activeFocusStartedAtMillis = null
+            selectedTaskId = null
+            timerTargetSeconds = 0
+            timerRemainingSeconds = 0
+            remainingByTask.remove(task.id)
+            stopTicker()
+            stopTimerService()
+        } else {
+            remainingByTask.remove(task.id)
+        }
+        tasks[index] = tasks[index].copy(done = true, completedAtMillis = System.currentTimeMillis())
         persist()
     }
 
@@ -188,6 +214,9 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
 
     fun isRunning(task: FlowTask): Boolean = timerRunning && selectedTaskId == task.id
 
+    fun overtimeFor(task: FlowTask): Int =
+        if (selectedTaskId == task.id && timerEstimateReached) timerOvertimeSeconds else 0
+
     fun toggleTimer(task: FlowTask) {
         if (task.done) return
         if (isRunning(task)) pauseTimer() else startTimer(task)
@@ -199,6 +228,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
             if (timerRunning) commitActiveFocusSegment()
             timerRunning = false
             timerRinging = false
+            timerEstimateReached = false
+            timerOvertimeSeconds = 0
             timerEndAtMillis = null
             activeFocusStartedAtMillis = null
             timerTargetSeconds = task.estimateMinutes * 60
@@ -224,6 +255,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         activeFocusStartedAtMillis = startedAt
         timerRunning = true
         timerRinging = false
+        timerEstimateReached = false
+        timerOvertimeSeconds = 0
         remainingByTask[task.id] = remaining
         startTicker()
         startTimerService()
@@ -232,6 +265,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
 
     private fun pauseTimer() {
         reconcileTimer()
+        if (timerEstimateReached) return
         if (!timerRunning) return
         commitActiveFocusSegment()
         timerRunning = false
@@ -245,10 +279,18 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     fun reconcileTimer() {
         if (!timerRunning) return
         val end = timerEndAtMillis ?: return
-        val remaining = ((end - System.currentTimeMillis() + 999) / 1000).toInt().coerceAtLeast(0)
+        val now = System.currentTimeMillis()
+        val remaining = ((end - now + 999) / 1000).toInt().coerceAtLeast(0)
         timerRemainingSeconds = remaining
         selectedTaskId?.let { remainingByTask[it] = remaining }
-        if (remaining == 0) finishTimer()
+        if (remaining == 0) {
+            timerOvertimeSeconds = ((now - end).coerceAtLeast(0L) / 1_000L).toInt()
+            if (!timerEstimateReached) {
+                timerEstimateReached = true
+                timerRinging = true
+                persist()
+            }
+        }
     }
 
     fun reconcileAlarmState() {
@@ -260,30 +302,16 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun finishTimer() {
-        if (!timerRunning) return
-        val completedAt = min(System.currentTimeMillis(), timerEndAtMillis ?: System.currentTimeMillis())
-        val selectedIndex = tasks.indexOfFirst { it.id == selectedTaskId && !it.done }
-        val selected = tasks.getOrNull(selectedIndex)
-        commitActiveFocusSegment(completedAt)
-        if (selectedIndex >= 0) {
-            tasks[selectedIndex] = selected!!.copy(done = true, completedAtMillis = completedAt)
-        }
-        timerRunning = false
-        timerRinging = true
-        timerEndAtMillis = null
-        activeFocusStartedAtMillis = null
-        timerRemainingSeconds = 0
-        selectedTaskId?.let(remainingByTask::remove)
-        stopTicker()
-        persist()
-    }
-
     fun stopAlarm() {
-        // A cold launch from the finished notification can arrive before onResume. Reconcile
-        // first so an elapsed timer is completed before the alarm state is cleared.
+        // Reconcile first on a cold notification launch so overtime starts at the estimate,
+        // even if the activity was not alive when the alarm began.
         reconcileTimer()
         timerRinging = false
+        if (timerEstimateReached && timerRunning) {
+            stopTimerService()
+            persist()
+            return
+        }
         val selected = selectedTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
         if (selected != null && !selected.done) {
             remainingByTask[selected.id] = selected.estimateMinutes * 60
@@ -293,6 +321,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
             timerTargetSeconds = 0
             timerRemainingSeconds = 0
         }
+        timerEstimateReached = false
+        timerOvertimeSeconds = 0
         activeFocusStartedAtMillis = null
         stopTimerService()
         persist()
@@ -304,6 +334,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         if (timerRunning) commitActiveFocusSegment()
         timerRunning = false
         timerRinging = false
+        timerEstimateReached = false
+        timerOvertimeSeconds = 0
         selectedTaskId = null
         timerTargetSeconds = 0
         timerRemainingSeconds = 0
@@ -364,9 +396,19 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
 
     private fun commitActiveFocusSegment(endMillis: Long = System.currentTimeMillis()) {
         val startedAt = activeFocusStartedAtMillis ?: return
-        val cappedEnd = min(endMillis, timerEndAtMillis ?: endMillis).coerceAtLeast(startedAt)
+        val cappedEnd = if (timerEstimateReached) {
+            endMillis.coerceAtLeast(startedAt)
+        } else {
+            min(endMillis, timerEndAtMillis ?: endMillis).coerceAtLeast(startedAt)
+        }
         val durationSeconds = ((cappedEnd - startedAt) / 1_000L).toInt()
         if (durationSeconds > 0) {
+            val taskIndex = tasks.indexOfFirst { it.id == selectedTaskId }
+            if (taskIndex >= 0) {
+                tasks[taskIndex] = tasks[taskIndex].copy(
+                    focusedSeconds = tasks[taskIndex].focusedSeconds + durationSeconds
+                )
+            }
             focusSessions += FocusSession(
                 startedAtMillis = startedAt,
                 completedAtMillis = cappedEnd,
@@ -383,7 +425,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         if (timerRemainingSeconds < 0) return 0
         if (!timerRunning) return 0
         val startedAt = activeFocusStartedAtMillis ?: return 0
-        val end = min(System.currentTimeMillis(), timerEndAtMillis ?: System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val end = if (timerEstimateReached) now else min(now, timerEndAtMillis ?: now)
         return ((end - startedAt).coerceAtLeast(0L) / 1_000L).toInt()
     }
 
@@ -391,7 +434,8 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         if (timerRemainingSeconds < 0) return 0
         if (!timerRunning || endMillis <= startMillis) return 0
         val segmentStart = activeFocusStartedAtMillis ?: return 0
-        val segmentEnd = min(System.currentTimeMillis(), timerEndAtMillis ?: System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val segmentEnd = if (timerEstimateReached) now else min(now, timerEndAtMillis ?: now)
         val overlap = min(segmentEnd, endMillis) - max(segmentStart, startMillis)
         return (overlap.coerceAtLeast(0L) / 1_000L).toInt()
     }
@@ -469,7 +513,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         return JSONObject().apply {
             put("formatVersion", 1)
             put("exportedAt", instant(System.currentTimeMillis()))
-            put("appVersion", "1.0")
+            put("appVersion", "2.0.0")
             put("selectedCalendarDate", dayInstant(selectedDay))
             put("categories", JSONArray(categories))
             put("tasks", JSONArray().apply {
@@ -480,6 +524,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
                         put("estimate", task.estimateMinutes)
                         put("done", task.done)
                         put("completedAt", task.completedAtMillis?.let(::instant) ?: JSONObject.NULL)
+                        put("actualFocusSeconds", task.focusedSeconds)
                         put("category", task.category ?: JSONObject.NULL)
                         put("priority", task.priority.label)
                         put("scheduledAt", dayInstant(task.scheduledDay))
@@ -516,8 +561,10 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
                 put("selectedTaskId", selectedTaskId ?: JSONObject.NULL)
                 put("isRunning", timerRunning)
                 put("isRinging", timerRinging)
+                put("estimateReached", timerEstimateReached)
                 put("targetSeconds", timerTargetSeconds)
                 put("remainingSeconds", timerRemainingSeconds)
+                put("overtimeSeconds", timerOvertimeSeconds)
                 put("scheduledEndDate", timerEndAtMillis?.let(::instant) ?: JSONObject.NULL)
                 put("focusStartedAt", activeFocusStartedAtMillis?.let(::instant) ?: JSONObject.NULL)
                 put("remainingSecondsByTask", JSONObject(remainingByTask.toMap()))
@@ -557,6 +604,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
                     estimateMinutes = item.optInt("estimate", 25).coerceIn(1, 1439),
                     done = done,
                     completedAtMillis = completedAt,
+                    focusedSeconds = item.optInt("actualFocusSeconds", 0).coerceAtLeast(0),
                     category = item.nullableString("category"),
                     priority = TaskPriority.from(item.optString("priority")),
                     scheduledDay = scheduledDay
@@ -606,8 +654,10 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         selectedTaskId = timer?.nullableString("selectedTaskId")?.takeIf { id -> tasks.any { it.id == id && !it.done } }
         timerTargetSeconds = timer?.optInt("targetSeconds", 0)?.coerceAtLeast(0) ?: 0
         timerRemainingSeconds = timer?.optInt("remainingSeconds", 0)?.coerceAtLeast(0) ?: 0
+        timerOvertimeSeconds = timer?.optInt("overtimeSeconds", 0)?.coerceAtLeast(0) ?: 0
         timerEndAtMillis = parseInstant(timer?.nullableString("scheduledEndDate"))
         timerRunning = timer?.optBoolean("isRunning", false) == true && selectedTaskId != null && timerEndAtMillis != null
+        timerEstimateReached = timer?.optBoolean("estimateReached", false) == true && timerRunning
         activeFocusStartedAtMillis = parseInstant(timer?.nullableString("focusStartedAt"))
             ?: if (timerRunning) {
                 (timerEndAtMillis!! - timerRemainingSeconds * 1_000L)
@@ -617,7 +667,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         synchronizeTaskTimers()
         if (timerRunning) {
             startTicker()
-            startTimerService()
+            if (!timerEstimateReached) startTimerService()
         }
     }
 

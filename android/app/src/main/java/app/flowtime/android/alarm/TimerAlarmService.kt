@@ -114,8 +114,8 @@ class TimerAlarmService : Service() {
 
     private fun alarmNotification(): Notification = NotificationCompat.Builder(this, FlowtimeApplication.ALARM_CHANNEL)
         .setSmallIcon(R.drawable.ic_timer_notification)
-        .setContentTitle("Timer finished")
-        .setContentText("$title · Tap to stop")
+        .setContentTitle("Estimate reached")
+        .setContentText("$title · Tap to silence; overtime continues")
         .setContentIntent(openAppIntent(stopAlarm = true))
         .setOngoing(true)
         .setAutoCancel(false)
