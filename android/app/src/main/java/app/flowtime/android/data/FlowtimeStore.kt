@@ -228,6 +228,15 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
         if (remaining == 0) finishTimer()
     }
 
+    fun reconcileAlarmState() {
+        // An app update, force-stop, or OEM process cleanup can remove the foreground alarm
+        // notification while the persisted state still says it is ringing. Without this check,
+        // every Focus control remains disabled with no notification available to dismiss it.
+        if (timerRinging && !TimerAlarmService.hasActiveNotification(getApplication())) {
+            stopAlarm()
+        }
+    }
+
     private fun finishTimer() {
         if (!timerRunning) return
         val selected = activeTasks.firstOrNull { it.id == selectedTaskId }
@@ -285,13 +294,7 @@ class FlowtimeStore(application: Application) : AndroidViewModel(application) {
     private fun startTimerService() {
         val end = timerEndAtMillis ?: return
         val taskTitle = tasks.firstOrNull { it.id == selectedTaskId }?.title ?: "Focus timer"
-        val intent = TimerAlarmService.scheduleIntent(
-            getApplication(),
-            end,
-            taskTitle,
-            timerEndAlert,
-            timerRemainingSeconds
-        )
+        val intent = TimerAlarmService.scheduleIntent(getApplication(), end, taskTitle, timerEndAlert)
         ContextCompat.startForegroundService(getApplication(), intent)
     }
 

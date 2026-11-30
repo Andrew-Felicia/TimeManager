@@ -1,29 +1,27 @@
 package app.flowtime.android.alarm
 
-import android.Manifest
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import app.flowtime.android.FlowtimeApplication
 import app.flowtime.android.MainActivity
 import app.flowtime.android.R
 import app.flowtime.android.data.TimerEndAlert
-import java.util.Locale
 import kotlin.math.max
 
 class TimerAlarmService : Service() {
@@ -31,27 +29,10 @@ class TimerAlarmService : Service() {
     private var deadlineMillis = 0L
     private var title = "Focus timer"
     private var alert = TimerEndAlert.CLASSIC
-    private var scheduledDurationSeconds = 0
     private var ringing = false
     private var toneGenerator: ToneGenerator? = null
 
     private val deadlineRunnable = Runnable { beginAlarm() }
-    private val notificationUpdateRunnable = object : Runnable {
-        override fun run() {
-            if (ringing || deadlineMillis <= System.currentTimeMillis()) return
-            val notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(
-                    this@TimerAlarmService,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            if (notificationsAllowed) {
-                NotificationManagerCompat.from(this@TimerAlarmService)
-                    .notify(NOTIFICATION_ID, runningNotification())
-            }
-            val delayToNextSecond = 1_000L - (System.currentTimeMillis() % 1_000L)
-            handler.postDelayed(this, delayToNextSecond)
-        }
-    }
     private val toneRunnable = object : Runnable {
         override fun run() {
             if (!ringing) return
@@ -76,13 +57,10 @@ class TimerAlarmService : Service() {
                 deadlineMillis = intent.getLongExtra(EXTRA_DEADLINE, System.currentTimeMillis())
                 title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Focus timer" }
                 alert = TimerEndAlert.from(intent.getStringExtra(EXTRA_ALERT))
-                scheduledDurationSeconds = intent.getIntExtra(EXTRA_DURATION_SECONDS, 0).coerceAtLeast(1)
                 ringing = false
                 stopSound()
                 handler.removeCallbacks(deadlineRunnable)
-                handler.removeCallbacks(notificationUpdateRunnable)
                 startForeground(NOTIFICATION_ID, runningNotification())
-                handler.postDelayed(notificationUpdateRunnable, 1_000L)
                 val delay = max(0L, deadlineMillis - System.currentTimeMillis())
                 if (delay == 0L) beginAlarm() else handler.postDelayed(deadlineRunnable, delay)
             }
@@ -91,38 +69,43 @@ class TimerAlarmService : Service() {
     }
 
     private fun runningNotification(): Notification {
-        val remainingSeconds = ((deadlineMillis - System.currentTimeMillis() + 999L) / 1_000L)
-            .toInt()
-            .coerceAtLeast(0)
-        val totalSeconds = scheduledDurationSeconds.coerceAtLeast(remainingSeconds).coerceAtLeast(1)
-        val elapsedSeconds = (totalSeconds - remainingSeconds).coerceIn(0, totalSeconds)
+        val countdownBase = SystemClock.elapsedRealtime() +
+            max(0L, deadlineMillis - System.currentTimeMillis())
+        val compactView = timerNotificationView(countdownBase)
+        val expandedView = timerNotificationView(countdownBase)
 
         return NotificationCompat.Builder(this, FlowtimeApplication.TIMER_CHANNEL)
             .setSmallIcon(R.drawable.ic_timer_notification)
-            .setContentTitle("Timer running  ·  ${formattedCountdown(remainingSeconds)}")
-            .setContentText(title)
+            .setContentTitle(title)
             .setContentIntent(openAppIntent(stopAlarm = false))
+            // The RemoteViews Chronometer is advanced by System UI, so it remains reliable
+            // in the background without duplicating a smaller timer in the header.
             .setShowWhen(false)
-            .setProgress(totalSeconds, elapsedSeconds, false)
             .setColor(0xFF4F8CFF.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCustomContentView(compactView)
+            .setCustomBigContentView(expandedView)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .build()
+
     }
 
-    private fun formattedCountdown(seconds: Int): String = if (seconds >= 3_600) {
-        String.format(Locale.US, "%d:%02d:%02d", seconds / 3_600, (seconds % 3_600) / 60, seconds % 60)
-    } else {
-        String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
-    }
+    private fun timerNotificationView(countdownBase: Long): RemoteViews =
+        RemoteViews(packageName, R.layout.notification_timer).apply {
+            setTextViewText(R.id.notification_task_title, title)
+            setChronometer(R.id.notification_countdown, countdownBase, null, true)
+            if (Build.VERSION.SDK_INT >= 24) {
+                setChronometerCountDown(R.id.notification_countdown, true)
+            }
+        }
 
     private fun beginAlarm() {
         if (ringing) return
         ringing = true
-        handler.removeCallbacks(notificationUpdateRunnable)
         startForeground(NOTIFICATION_ID, alarmNotification())
         toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
         vibrate()
@@ -188,7 +171,6 @@ class TimerAlarmService : Service() {
     private fun stopAlarmAndSelf() {
         ringing = false
         handler.removeCallbacks(deadlineRunnable)
-        handler.removeCallbacks(notificationUpdateRunnable)
         stopSound()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -196,7 +178,6 @@ class TimerAlarmService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(deadlineRunnable)
-        handler.removeCallbacks(notificationUpdateRunnable)
         stopSound()
         super.onDestroy()
     }
@@ -207,22 +188,19 @@ class TimerAlarmService : Service() {
         private const val EXTRA_DEADLINE = "deadline"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_ALERT = "alert"
-        private const val EXTRA_DURATION_SECONDS = "durationSeconds"
         private const val NOTIFICATION_ID = 4101
 
-        fun scheduleIntent(
-            context: Context,
-            deadline: Long,
-            title: String,
-            alert: TimerEndAlert,
-            durationSeconds: Int
-        ) =
+        fun hasActiveNotification(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            return manager.activeNotifications.any { it.id == NOTIFICATION_ID }
+        }
+
+        fun scheduleIntent(context: Context, deadline: Long, title: String, alert: TimerEndAlert) =
             Intent(context, TimerAlarmService::class.java).apply {
                 action = ACTION_SCHEDULE
                 putExtra(EXTRA_DEADLINE, deadline)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_ALERT, alert.storedName)
-                putExtra(EXTRA_DURATION_SECONDS, durationSeconds)
             }
 
         fun stopIntent(context: Context) = Intent(context, TimerAlarmService::class.java).apply {

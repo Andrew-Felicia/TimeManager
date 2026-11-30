@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         store.reconcileTimer()
+        store.reconcileAlarmState()
     }
 
     private fun handleIntent(intent: Intent?) {

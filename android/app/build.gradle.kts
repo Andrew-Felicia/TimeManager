@@ -20,8 +20,8 @@ android {
         applicationId = "app.flowtime.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.0.2"
+        versionCode = 9
+        versionName = "1.0.7"
     }
 
     if (updateSigningPropertiesFile.exists()) {
