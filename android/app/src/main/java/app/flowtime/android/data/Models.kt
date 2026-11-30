@@ -55,7 +55,8 @@ data class FocusSession(
     val id: String = UUID.randomUUID().toString(),
     val completedAtMillis: Long = System.currentTimeMillis(),
     val durationSeconds: Int,
-    val category: String?
+    val category: String?,
+    val startedAtMillis: Long? = null
 )
 
 data class TimerSnapshot(

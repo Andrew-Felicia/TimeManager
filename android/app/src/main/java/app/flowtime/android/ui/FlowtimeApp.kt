@@ -891,7 +891,7 @@ private fun InsightsScreen(store: FlowtimeStore, onOpenSettings: () -> Unit) {
                     Column(Modifier.fillMaxWidth().padding(20.dp)) {
                         Text("Total Focus Time", color = MaterialTheme.colorScheme.onPrimaryContainer)
                         Text(durationDetailed(store.totalFocusSeconds), fontSize = 31.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("Across ${store.focusSessions.size} completed focus sessions", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Updates every second while a timer is running", color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 }
             }
@@ -924,7 +924,7 @@ private fun InsightsScreen(store: FlowtimeStore, onOpenSettings: () -> Unit) {
                         Text(when (range) { InsightRange.DAY -> "Today"; InsightRange.WEEK -> "This Week"; InsightRange.MONTH -> "This Month"; InsightRange.YEAR -> "This Year" }, fontWeight = FontWeight.Bold)
                         Text(durationDetailed(selectedSeconds), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                         if (byCategory.isEmpty()) {
-                            Text("Complete a task timer to see category activity.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Start a task timer to see category activity.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             Text("Time by Category", fontWeight = FontWeight.SemiBold)
                             byCategory.forEach { (category, seconds) ->
@@ -936,7 +936,7 @@ private fun InsightsScreen(store: FlowtimeStore, onOpenSettings: () -> Unit) {
             }
             item { Text("Recorded Focus Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
             if (store.focusSessions.isEmpty()) {
-                item { Text("Completed timers will appear here for correction.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text("Paused, stopped, and completed timer intervals will appear here for correction.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } else {
                 items(store.focusSessions.sortedByDescending { it.completedAtMillis }, key = { it.id }) { session ->
                     OutlinedCard(Modifier.clickable { editingSession = session }) {
