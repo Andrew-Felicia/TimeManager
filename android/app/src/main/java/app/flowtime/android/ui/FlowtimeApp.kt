@@ -34,7 +34,6 @@ import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
@@ -110,7 +109,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,7 +116,6 @@ import androidx.compose.ui.unit.sp
 import app.flowtime.android.data.FlowEvent
 import app.flowtime.android.data.FlowTask
 import app.flowtime.android.data.FlowtimeStore
-import app.flowtime.android.data.FocusSession
 import app.flowtime.android.data.TaskPriority
 import app.flowtime.android.data.TimerEndAlert
 import java.time.DayOfWeek
@@ -741,18 +738,6 @@ private fun NumberWheel(
 }
 
 @Composable
-private fun NumberStepper(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
-    Column(Modifier.width(130.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { onChange(if (value <= range.first) range.last else value - 1) }) { Text("−", fontSize = 23.sp) }
-            Text(String.format(Locale.US, "%02d", value), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            TextButton(onClick = { onChange(if (value >= range.last) range.first else value + 1) }) { Text("+", fontSize = 23.sp) }
-        }
-    }
-}
-
-@Composable
 private fun ManageCategoriesDialog(store: FlowtimeStore, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
@@ -894,10 +879,23 @@ private enum class InsightRange(val title: String) { DAY("Day"), WEEK("Week"), M
 @Composable
 private fun InsightsScreen(store: FlowtimeStore, onOpenSettings: () -> Unit) {
     var range by remember { mutableStateOf(InsightRange.WEEK) }
-    var editingSession by remember { mutableStateOf<FocusSession?>(null) }
     val interval = intervalFor(range)
     val selectedSeconds = store.focusSecondsBetween(interval.first, interval.second)
     val byCategory = store.focusByCategory(interval.first, interval.second).entries.sortedByDescending { it.value }
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val lastSevenDays = (6 downTo 0).map { offset ->
+        val day = today.minusDays(offset.toLong())
+        val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        day to store.focusSecondsBetween(start, end)
+    }
+    val periodTitle = when (range) {
+        InsightRange.DAY -> "Today"
+        InsightRange.WEEK -> "This Week"
+        InsightRange.MONTH -> "This Month"
+        InsightRange.YEAR -> "This Year"
+    }
 
     Scaffold(
         topBar = {
@@ -910,156 +908,207 @@ private fun InsightsScreen(store: FlowtimeStore, onOpenSettings: () -> Unit) {
         LazyColumn(
             modifier = Modifier.padding(padding).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                        Text("Total Focus Time", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(durationDetailed(store.totalFocusSeconds), fontSize = 31.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("Updates every second while a timer is running", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
+                        Text(
+                            "TOTAL FOCUS",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            durationDetailed(store.totalFocusSeconds),
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     }
                 }
             }
             item {
-                Card {
-                    Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Text("Focus Summary", fontWeight = FontWeight.Bold)
-                        InsightRange.entries.forEachIndexed { index, item ->
-                            if (index > 0) HorizontalDivider()
-                            val itemInterval = intervalFor(item)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Schedule, null, tint = MaterialTheme.colorScheme.primary)
-                                Text(when (item) { InsightRange.DAY -> "Today"; InsightRange.WEEK -> "This Week"; InsightRange.MONTH -> "This Month"; InsightRange.YEAR -> "This Year" }, Modifier.padding(start = 10.dp).weight(1f))
-                                Text(durationDetailed(store.focusSecondsBetween(itemInterval.first, itemInterval.second)), fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     InsightRange.entries.forEach { item ->
-                        FilterChip(selected = range == item, onClick = { range = item }, label = { Text(item.title) }, modifier = Modifier.weight(1f))
+                        val selected = range == item
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                .clickable { range = item }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                item.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
             item {
-                Card {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(when (range) { InsightRange.DAY -> "Today"; InsightRange.WEEK -> "This Week"; InsightRange.MONTH -> "This Month"; InsightRange.YEAR -> "This Year" }, fontWeight = FontWeight.Bold)
-                        Text(durationDetailed(selectedSeconds), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(periodTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(durationDetailed(selectedSeconds), fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        }
                         if (byCategory.isEmpty()) {
-                            Text("Start a task timer to see category activity.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Analytics, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("No focus time yet", fontWeight = FontWeight.SemiBold)
+                                Text("Run a task timer to build your chart.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
-                            Text("Time by Category", fontWeight = FontWeight.SemiBold)
+                            CategoryDonutChart(byCategory.map { it.key to it.value })
                             byCategory.forEach { (category, seconds) ->
-                                CategoryBar(category, seconds, selectedSeconds)
+                                CategoryLegendRow(category, seconds, selectedSeconds)
                             }
                         }
                     }
                 }
             }
-            item { Text("Recorded Focus Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-            if (store.focusSessions.isEmpty()) {
-                item { Text("Paused, stopped, and completed timer intervals will appear here for correction.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            } else {
-                items(store.focusSessions.sortedByDescending { it.completedAtMillis }, key = { it.id }) { session ->
-                    OutlinedCard(Modifier.clickable { editingSession = session }) {
-                        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(categoryColor(session.category ?: "Other")))
-                            Column(Modifier.padding(start = 11.dp).weight(1f)) {
-                                Text(session.category ?: "Other", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    Instant.ofEpochMilli(session.completedAtMillis).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy · h:mm a")),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(durationDetailed(session.durationSeconds), fontWeight = FontWeight.SemiBold)
-                            Icon(Icons.Default.ChevronRight, null)
-                        }
-                    }
+            item { WeeklyFocusChart(lastSevenDays) }
+        }
+    }
+}
+
+@Composable
+private fun CategoryDonutChart(categories: List<Pair<String, Int>>) {
+    val positiveCategories = categories.filter { it.second > 0 }
+    val total = positiveCategories.sumOf { it.second }
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(184.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val strokeWidth = 28.dp.toPx()
+                drawArc(
+                    color = trackColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = Stroke(width = strokeWidth)
+                )
+                var startAngle = -90f
+                positiveCategories.forEach { (category, seconds) ->
+                    val categorySweep = seconds.toFloat() / total * 360f
+                    val gap = if (positiveCategories.size > 1) minOf(2.5f, categorySweep * 0.15f) else 0f
+                    drawArc(
+                        color = categoryColor(category),
+                        startAngle = startAngle + gap / 2f,
+                        sweepAngle = (categorySweep - gap).coerceAtLeast(0.5f),
+                        useCenter = false,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                    )
+                    startAngle += categorySweep
                 }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("FOCUS", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text("BY CATEGORY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
 
-    editingSession?.let { session ->
-        SessionEditorDialog(
-            session = session,
-            categories = store.categories,
-            onDismiss = { editingSession = null },
-            onSave = { store.updateSession(it); editingSession = null },
-            onDelete = { store.deleteSession(session); editingSession = null }
+@Composable
+private fun CategoryLegendRow(category: String, seconds: Int, total: Int) {
+    val percentage = if (total > 0) (seconds * 100f / total).toInt() else 0
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(categoryColor(category)))
+        Text(category, Modifier.padding(start = 10.dp).weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("$percentage%", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            durationBrief(seconds),
+            Modifier.width(86.dp),
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End
         )
     }
 }
 
 @Composable
-private fun CategoryBar(category: String, seconds: Int, total: Int) {
-    val fraction = if (total > 0) seconds.toFloat() / total else 0f
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row {
-            Text(category, Modifier.weight(1f))
-            Text(durationDetailed(seconds), fontWeight = FontWeight.SemiBold)
-        }
-        Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
-            Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().background(categoryColor(category)))
-        }
-    }
-}
-
-@Composable
-private fun SessionEditorDialog(
-    session: FocusSession,
-    categories: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (FocusSession) -> Unit,
-    onDelete: () -> Unit
-) {
-    var hours by remember { mutableIntStateOf(session.durationSeconds / 3600) }
-    var minutes by remember { mutableIntStateOf((session.durationSeconds % 3600) / 60) }
-    var seconds by remember { mutableIntStateOf(session.durationSeconds % 60) }
-    var category by remember { mutableStateOf(session.category) }
-    val duration = hours * 3600 + minutes * 60 + seconds
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit Focus Time") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                Text("Time Spent", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NumberStepper("Hours", hours, 0..23) { hours = it }
-                    Column {
-                        OutlinedTextField(
-                            value = String.format(Locale.US, "%02d", minutes),
-                            onValueChange = { minutes = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 59) ?: 0 },
-                            label = { Text("Min") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(78.dp)
+private fun WeeklyFocusChart(days: List<Pair<LocalDate, Int>>) {
+    val maxSeconds = days.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+    val activeDays = days.count { it.second > 0 }
+    Card(shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Last 7 Days", fontWeight = FontWeight.Bold)
+                    Text("Daily focus rhythm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    "$activeDays active ${if (activeDays == 1) "day" else "days"}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                days.forEachIndexed { index, (day, seconds) ->
+                    val fraction = seconds.toFloat() / maxSeconds
+                    val barHeight = if (seconds > 0) (18f + 70f * fraction).dp else 4.dp
+                    val isToday = index == days.lastIndex
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            focusChartLabel(seconds),
+                            fontSize = 11.sp,
+                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
-                        OutlinedTextField(
-                            value = String.format(Locale.US, "%02d", seconds),
-                            onValueChange = { seconds = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 59) ?: 0 },
-                            label = { Text("Sec") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(78.dp)
+                        Box(Modifier.height(90.dp).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                            Box(
+                                Modifier
+                                    .width(20.dp)
+                                    .height(barHeight)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (seconds == 0) MaterialTheme.colorScheme.surfaceVariant
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = if (isToday) 1f else 0.58f)
+                                    )
+                            )
+                        }
+                        Text(
+                            day.format(DateTimeFormatter.ofPattern("EEEEE", Locale.US)),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Text("Category", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = category == null, onClick = { category = null }, label = { Text("Other") })
-                    categories.forEach { item -> FilterChip(selected = category == item, onClick = { category = item }, label = { Text(item) }) }
-                }
-                TextButton(onClick = onDelete) { Icon(Icons.Default.Delete, null); Spacer(Modifier.width(6.dp)); Text("Delete Record") }
             }
-        },
-        confirmButton = { TextButton(onClick = { onSave(session.copy(durationSeconds = duration.coerceAtLeast(1), category = category)) }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
 }
 
 // MARK: Settings and backup
@@ -1267,6 +1316,28 @@ private fun durationCompact(seconds: Int): String {
     }
 }
 
+private fun durationBrief(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val hours = safe / 3600
+    val minutes = (safe % 3600) / 60
+    val remainingSeconds = safe % 60
+    return when {
+        hours > 0 -> "${hours}h ${minutes}m"
+        minutes > 0 -> "${minutes}m ${remainingSeconds}s"
+        else -> "${remainingSeconds}s"
+    }
+}
+
+private fun focusChartLabel(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return when {
+        safe >= 3600 -> "${safe / 3600}h"
+        safe >= 60 -> "${safe / 60}m"
+        safe > 0 -> "<1m"
+        else -> "—"
+    }
+}
+
 private fun dateRange(startDay: Long, endDay: Long): String {
     val formatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
     val start = LocalDate.ofEpochDay(startDay).format(formatter)
@@ -1284,11 +1355,10 @@ private fun taskCompletionDay(task: FlowTask): Long = task.completedAtMillis
     ?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay() }
     ?: task.scheduledDay
 
-private val categoryPalette = listOf(
-    Color(0xFF4F8CFF), Color(0xFFFF6B6B), Color(0xFF34C759), Color(0xFFFF9F0A),
-    Color(0xFFBF5AF2), Color(0xFF5AC8FA), Color(0xFFFF375F), Color(0xFF64D2FF)
-)
-
-private fun categoryColor(category: String): Color = categoryPalette[(category.hashCode() and Int.MAX_VALUE) % categoryPalette.size]
+private fun categoryColor(category: String): Color {
+    if (category.equals("Other", ignoreCase = true)) return Color(0xFF8E8E93)
+    val hue = ((category.hashCode() and Int.MAX_VALUE) % 360).toFloat()
+    return Color.hsv(hue, saturation = 0.68f, value = 0.96f)
+}
 
 private fun toast(context: Context, message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
